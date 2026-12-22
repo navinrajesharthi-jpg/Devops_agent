@@ -1,0 +1,88 @@
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  name: EC2-Docker-Pool
+
+variables:
+  AWS_REGION: us-east-2
+  ECR_REPOSITORY: devops-webapp
+  AWS_ACCOUNT_ID: '852386169433'
+  IMAGE_URI: '852386169433.dkr.ecr.us-east-2.amazonaws.com/devops-webapp'
+
+steps:
+  # 1. Check agent and AWS identity
+  - script: |
+      echo "Checking agent..."
+      whoami
+      docker --version
+      aws --version
+      aws sts get-caller-identity
+    displayName: 'Check agent and AWS access'
+
+  # 2. SonarQube code analysis
+  - task: SonarQubePrepare@7
+    inputs:
+      SonarQube: 'YOUR_SONARQUBE_SERVICE_CONNECTION'
+      scannerMode: 'cli'
+      configMode: 'manual'
+      cliProjectKey: 'YOUR_SONAR_PROJECT_KEY'
+      cliProjectName: 'DevOps WebApp'
+      cliSources: 'app'
+    displayName: 'Prepare SonarQube analysis'
+
+  - task: SonarQubeAnalyze@7
+    displayName: 'Run SonarQube analysis'
+
+  - task: SonarQubePublish@7
+    inputs:
+      pollingTimeoutSec: '300'
+    displayName: 'Publish SonarQube results'
+
+  # 3. Scan source files with Trivy
+  - script: |
+      trivy fs --exit-code 1 \
+        --severity HIGH,CRITICAL \
+        --scanners vuln,misconfig,secret \
+        .
+    displayName: 'Trivy filesystem scan'
+
+  # 4. Build Docker image
+  - script: |
+      docker build -t $(IMAGE_URI):$(Build.BuildId) .
+    displayName: 'Build Docker image'
+
+  # 5. Scan Docker image with Trivy
+  - script: |
+      trivy image --exit-code 1 \
+        --severity HIGH,CRITICAL \
+        $(IMAGE_URI):$(Build.BuildId)
+    displayName: 'Trivy Docker image scan'
+
+  # 6. Login and push image to ECR
+  - script: |
+      aws ecr get-login-password --region $(AWS_REGION) | \
+        docker login --username AWS --password-stdin \
+        $(AWS_ACCOUNT_ID).dkr.ecr.$(AWS_REGION).amazonaws.com
+
+      docker push $(IMAGE_URI):$(Build.BuildId)
+    displayName: 'Push Docker image to ECR'
+
+  # 7. Deploy to EKS
+  - script: |
+      aws eks update-kubeconfig \
+        --region $(AWS_REGION) \
+        --name devops-eks
+
+      sed -i "s|IMAGE_PLACEHOLDER|$(IMAGE_URI):$(Build.BuildId)|" \
+        kubernetes/deployment.yaml
+
+      kubectl apply -f kubernetes/deployment.yaml
+      kubectl apply -f kubernetes/service.yaml
+
+      kubectl rollout status deployment/devops-webapp --timeout=300s
+      kubectl get pods -o wide
+      kubectl get services
+    displayName: 'Deploy application to EKS'
