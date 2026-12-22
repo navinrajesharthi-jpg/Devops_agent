@@ -1,7 +1,13 @@
+<<<<<<< HEAD
 trigger:
   branches:
     include:
       - main
+=======
+
+trigger:
+  - main
+>>>>>>> d63d438 (Add DevSecOps CI/CD pipeline)
 
 pool:
   name: EC2-Docker-Pool
@@ -9,6 +15,7 @@ pool:
 variables:
   AWS_REGION: us-east-2
   ECR_REPOSITORY: devops-webapp
+<<<<<<< HEAD
   AWS_ACCOUNT_ID: '852386169433'
   IMAGE_URI: '852386169433.dkr.ecr.us-east-2.amazonaws.com/devops-webapp'
 
@@ -86,3 +93,90 @@ steps:
       kubectl get pods -o wide
       kubectl get services
     displayName: 'Deploy application to EKS'
+=======
+  EKS_CLUSTER: devops-eks
+
+steps:
+
+# 1. Checkout GitHub source
+- checkout: self
+
+# 2. SonarQube analysis
+- task: SonarQubePrepare@7
+  inputs:
+    SonarQube: SonarQubeConnection
+    scannerMode: cli
+    configMode: manual
+    cliProjectKey: devops-webapp
+    cliProjectName: devops-webapp
+    cliSources: app
+
+- task: SonarQubeAnalyze@7
+
+- task: SonarQubePublish@7
+  inputs:
+    pollingTimeoutSec: '300'
+
+# 3. Trivy filesystem scan
+- script: |
+    trivy fs \
+      --scanners vuln,misconfig,secret \
+      --exit-code 1 \
+      --severity HIGH,CRITICAL .
+  displayName: Trivy filesystem scan
+
+# 4. Docker build
+- script: |
+    docker build \
+      -t devops-webapp:$(Build.BuildId) ./app
+  displayName: Docker build
+
+# 5. Trivy Docker image scan
+- script: |
+    trivy image \
+      --exit-code 1 \
+      --severity HIGH,CRITICAL \
+      devops-webapp:$(Build.BuildId)
+  displayName: Trivy image scan
+
+# 6. ECR login and push
+- script: |
+    set -e
+
+    ACCOUNT_ID=$(aws sts get-caller-identity \
+      --query Account --output text)
+
+    ECR_URI=$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY
+
+    aws ecr get-login-password \
+      --region $AWS_REGION | docker login \
+      --username AWS --password-stdin \
+      $ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
+
+    docker tag devops-webapp:$(Build.BuildId) \
+      $ECR_URI:$(Build.BuildId)
+
+    docker push $ECR_URI:$(Build.BuildId)
+  displayName: Push image to ECR
+
+# 7. Deploy to EKS
+- script: |
+    set -e
+
+    ACCOUNT_ID=$(aws sts get-caller-identity \
+      --query Account --output text)
+
+    ECR_URI=$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY
+
+    aws eks update-kubeconfig \
+      --region $AWS_REGION \
+      --name $EKS_CLUSTER
+
+    kubectl set image deployment/devops-webapp \
+      webapp=$ECR_URI:$(Build.BuildId)
+
+    kubectl rollout status \
+      deployment/devops-webapp \
+      --timeout=180s
+  displayName: Deploy to EKS
+>>>>>>> d63d438 (Add DevSecOps CI/CD pipeline)
